@@ -29,6 +29,14 @@ const PREFIX: Record<string, string> = {
   CREDIT_NOTE: "CN",
 };
 
+/** The API takes whole days from today, not a date. "Today" is Nairobi (UTC+3, no DST), whatever the browser's zone. */
+function dueDays(dueDate: string): number | undefined {
+  if (!dueDate) return undefined;
+  const today = new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+  const days = Math.round((Date.parse(dueDate) - Date.parse(today)) / 86400e3);
+  return Math.min(365, Math.max(0, days));
+}
+
 export function InvoicesPage() {
   const docs = useLoad<Doc[]>("/documents", []);
   const products = useLoad<Product[]>("/products?limit=500", []);
@@ -116,7 +124,7 @@ export function InvoicesPage() {
         body: JSON.stringify({
           type: docType,
           customerId: customerId || undefined,
-          dueDate: dueDate || undefined,
+          dueDays: docType === "INVOICE" ? dueDays(dueDate) : undefined,
           lines: lines.map((l) => ({ productId: l.product.id, quantity: l.quantity })),
         }),
       });

@@ -152,7 +152,7 @@ export function DocumentPrintPage() {
       </section>
 
       <footer className="mt-10 border-t border-line pt-3 text-xs text-muted">
-        {d.type === "QUOTE" ? "This quotation is not a tax invoice. Prices may change." : "Not yet submitted to KRA eTIMS."}
+        {d.type === "QUOTE" ? "This quotation is not a tax invoice. Prices may change." : "eTIMS status: see eTIMS Tax Center."}
       </footer>
     </div>
   );

@@ -75,6 +75,14 @@ export function AppShell() {
   const [currentShift, setCurrentShift] = useState<ShiftSummary | null>(null);
   const [unread, setUnread] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+  }, []);
   const nav = useNavigate();
   const { pathname } = useLocation();
   const canSee = (p: Permission) => !!me && can(me.user.role as Role, p);
@@ -172,8 +180,8 @@ export function AppShell() {
 
             {/* Offline / Online indicator */}
             <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              Online
+              <span className={`h-1.5 w-1.5 rounded-full ${online ? "bg-emerald-500" : "bg-amber-500"}`} />
+              {online ? "Online" : "Offline"}
             </span>
 
             <button onClick={logout} className="hidden rounded-lg border border-line md:inline-flex px-3 py-1.5 text-xs font-semibold text-muted hover:bg-surface hover:text-ink transition">

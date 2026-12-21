@@ -1,5 +1,5 @@
-import { formatKes, toCents } from "@kpos/shared";
-import { useState } from "react";
+import { can, formatKes, toCents, type Role } from "@kpos/shared";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
 import { cashierCacheKey } from "../offline";
@@ -24,8 +24,19 @@ type Shift = {
 
 export function ShiftsPage() {
   const currentShift = useLoad<Shift | null>("/shifts/current", null);
-  const shiftList = useLoad<Shift[]>("/shifts", []);
-  
+  const me = useLoad<{ user?: { role: Role } } | null>("/me", null);
+  // GET /shifts needs reports.view; cashiers don't have it, so don't call it (it would 403).
+  const canSeeHistory = !!me.data?.user && can(me.data.user.role, "reports.view");
+  const [history, setHistory] = useState<Shift[]>([]);
+  const [historyMsg, setHistoryMsg] = useState("");
+  const [closedId, setClosedId] = useState<string | null>(null);
+  const loadHistory = () => {
+    if (!canSeeHistory) return;
+    api<Shift[]>("/shifts").then(setHistory).catch((e: Error) => setHistoryMsg(e.message));
+  };
+  useEffect(loadHistory, [canSeeHistory]);
+  const shiftList = { data: history, reload: loadHistory, msg: historyMsg };
+
   const [openFloat, setOpenFloat] = useState("0");
   const [countedCash, setCountedCash] = useState("");
   const [closeNote, setCloseNote] = useState("");
@@ -60,7 +71,7 @@ export function ShiftsPage() {
       return;
     }
     try {
-      const res = await api<{ expected_cash_cents: number; variance_cents: number }>(
+      const res = await api<{ id: string; expected_cash_cents: number; variance_cents: number }>(
         `/shifts/${active.id}/close`,
         {
           method: "POST",
@@ -73,6 +84,7 @@ export function ShiftsPage() {
       setMsg(
         `Shift closed (Z-Report generated). Expected: ${formatKes(res.expected_cash_cents)}, Variance: ${formatKes(res.variance_cents)}`
       );
+      setClosedId(res.id);
       setCountedCash("");
       setCloseNote("");
       localStorage.removeItem(cashierCacheKey("shift"));
@@ -99,6 +111,13 @@ export function ShiftsPage() {
       </div>
 
       <Note msg={msg || currentShift.msg || shiftList.msg} />
+      {closedId && (
+        <p className="text-sm">
+          <Link to={`/receipt/shift/${closedId}`} target="_blank" className="font-semibold text-primary hover:underline">
+            Print Z-report for the shift just closed
+          </Link>
+        </p>
+      )}
 
       {active ? (
         <div className="grid gap-6 xl:grid-cols-3">
@@ -229,8 +248,8 @@ export function ShiftsPage() {
         </Card>
       )}
 
-      {/* Historical Shifts Table */}
-      <Card title="Recent Shift History & Cash Audits">
+      {/* Historical Shifts Table (managers/owners only: needs reports.view) */}
+      {canSeeHistory && <Card title="Recent Shift History & Cash Audits">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-line text-muted">
@@ -244,6 +263,7 @@ export function ShiftsPage() {
                 <th className="text-right">Counted</th>
                 <th className="text-right">Variance</th>
                 <th>Status</th>
+                <th>Report</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -276,11 +296,16 @@ export function ShiftsPage() {
                       {s.status}
                     </span>
                   </td>
+                  <td>
+                    <Link to={`/receipt/shift/${s.id}`} target="_blank" className="font-semibold text-primary hover:underline">
+                      Z-report
+                    </Link>
+                  </td>
                 </tr>
               ))}
               {shiftList.data.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="py-6 text-center text-muted">
+                  <td colSpan={10} className="py-6 text-center text-muted">
                     No shift records found.
                   </td>
                 </tr>
@@ -288,7 +313,7 @@ export function ShiftsPage() {
             </tbody>
           </table>
         </div>
-      </Card>
+      </Card>}
     </div>
   );
 }

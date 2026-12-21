@@ -2,33 +2,54 @@ import { formatKes } from "@kpos/shared";
 import { Link } from "react-router";
 import { Card, useLoad } from "./ui";
 
-type Summary = { sales: { count: number; total_cents: string }; gross_profit_cents: string; received: { method: string; amount_cents: string }[];
-  receivable_cents: string; overdue_cents: string; low_stock: number };
+type Summary = { sales: { count: number; total_cents: string }; returns: { total_cents: string }; gross_profit_cents: string; expenses_cents: string; net_profit_cents: string;
+  received: { method: string; amount_cents: string }[]; receivable_cents: string; overdue_cents: string; low_stock: number };
+
+const nairobiDay = (offsetDays = 0) => new Date(Date.now() + 3 * 3600_000 - offsetDays * 86_400_000).toISOString().slice(0, 10);
+/** The same figures the Reports page shows: sales net of returns, every payment method, profit after expenses. */
+const figures = (s: Summary | null) => s && {
+  sales: Number(s.sales.total_cents) - Number(s.returns.total_cents),
+  received: s.received.reduce((t, m) => t + Number(m.amount_cents), 0),
+  expenses: Number(s.expenses_cents),
+  profit: Number(s.net_profit_cents),
+};
 type Alerts = { low_stock: { id: string; sku: string; name: string; on_hand: string; reorder_level: string }[];
   overdue: { id: string; number: number; due_date: string; balance_cents: string; customer_name: string | null; customer_phone: string | null }[];
   pending_adjustments: number; open_shifts: number };
 
 export function Dashboard() {
   const s = useLoad<Summary | null>("/reports/summary", null).data;
+  const week = nairobiDay(7);
+  const prev = useLoad<Summary | null>(`/reports/summary?from=${week}&to=${week}`, null).data;
   const a = useLoad<Alerts | null>("/reports/alerts", null);
   const kes = (v?: string | number) => (v === undefined ? "—" : formatKes(Number(v)));
-  const received = s?.received.filter((m) => m.method === "CASH" || m.method === "MPESA").reduce((t, m) => t + Number(m.amount_cents), 0);
+  const now = figures(s), then = figures(prev);
+  const weekday = new Date(`${week}T12:00:00Z`).toLocaleDateString("en-KE", { weekday: "long" });
+  // Against the same weekday last week, which a shop's trade follows more closely than yesterday.
+  const change = (k: "sales" | "received" | "expenses" | "profit") => {
+    if (!now || !then) return "";
+    if (!then[k]) return now[k] ? `vs nothing last ${weekday}` : "";
+    const pct = Math.round(((now[k] - then[k]) / Math.abs(then[k])) * 100);
+    return `${pct > 0 ? "+" : ""}${pct}% vs last ${weekday}`;
+  };
   const tiles = [
-    { hint: "Sales today", label: "What have I sold?", value: kes(s?.sales.total_cents), to: "/sales" },
-    { hint: "Debtors", label: "Who owes me money?", value: kes(s?.receivable_cents), to: "/sales" },
-    { hint: "Cash & M-Pesa today", label: "How much cash have I received?", value: kes(received), to: "/reports" },
-    { hint: "Low stock", label: "What stock needs replenishing?", value: s ? String(s.low_stock) : "—", to: "/inventory" },
-    { hint: "Gross profit today", label: "Am I making a profit?", value: kes(s?.gross_profit_cents), to: "/reports" },
+    { hint: "Sold today", label: "Sales, less returns. Includes credit sales.", value: kes(now?.sales), note: change("sales"), to: "/sales" },
+    { hint: "Money in today", label: "Cash, M-Pesa, card and bank received", value: kes(now?.received), note: change("received"), to: "/reports" },
+    { hint: "Spent today", label: "Expenses recorded", value: kes(now?.expenses), note: change("expenses"), to: "/reports" },
+    { hint: "Profit today", label: "Gross profit less expenses", value: kes(now?.profit), note: change("profit"), to: "/reports" },
+    { hint: "Owed to you", label: s && Number(s.overdue_cents) ? `${kes(s.overdue_cents)} of it overdue` : "Unpaid invoices", value: kes(s?.receivable_cents), note: "", to: "/reminders" },
+    { hint: "Low stock", label: "Products at or below reorder level", value: s ? String(s.low_stock) : "—", note: "", to: "/inventory" },
   ];
   return (
     <div className="space-y-6">
       <h1 className="font-display text-2xl font-bold">Overview</h1>
       {a.msg && <p className="text-sm text-muted">{a.msg}</p>}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {tiles.map((q) => (
-          <Link key={q.label} to={q.to} className="rounded-xl border border-line bg-card p-5 hover:bg-surface">
+          <Link key={q.hint} to={q.to} className="rounded-xl border border-line bg-card p-5 hover:bg-surface">
             <p className="text-xs uppercase tracking-wide text-muted">{q.hint}</p>
             <p className="num mt-2 font-display text-2xl font-bold">{q.value}</p>
+            {q.note && <p className="num mt-1 text-xs font-semibold text-muted">{q.note}</p>}
             <p className="mt-2 text-sm text-muted">{q.label}</p>
           </Link>
         ))}
