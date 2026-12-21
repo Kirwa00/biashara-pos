@@ -161,7 +161,6 @@ export function SuppliersPage() {
                   <th>Invoice Ref</th>
                   <th>Received Date</th>
                   <th className="text-right">Total Cost</th>
-                  <th className="text-right">Ledger Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -174,17 +173,11 @@ export function SuppliersPage() {
                     <td className="font-mono text-xs">{p.supplier_ref ?? "—"}</td>
                     <td className="text-xs text-muted">{p.created_at.slice(0, 10)}</td>
                     <td className="num text-right font-bold">{formatKes(Number(p.total_cents))}</td>
-                    <td className="text-right">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                        Stock Posted
-                      </span>
-                    </td>
                   </tr>
                 ))}
                 {purchases.data.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-muted">
+                    <td colSpan={5} className="py-8 text-center text-muted">
                       No purchase intake records found. Receive stock using the form on the right.
                     </td>
                   </tr>

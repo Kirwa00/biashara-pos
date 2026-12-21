@@ -9,6 +9,10 @@ export function TeamPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [error, setError] = useState("");
+  // Separate messages so each result shows beside the form or action it belongs to.
+  const [tillMsg, setTillMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [teamMsg, setTeamMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [branchMsg, setBranchMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [shopCode, setShopCode] = useState("");
   const load = () => {
     api<User[]>("/users").then(setUsers).catch((e: Error) => setError(e.message));
@@ -32,9 +36,9 @@ export function TeamPage() {
     if (!pin) return;
     try {
       await api(`/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ pin }) });
-      setError(`PIN changed for ${u.name}. Give it to them directly.`);
+      setTeamMsg({ ok: true, text: `PIN changed for ${u.name}. Give it to them directly.` });
     } catch (err) {
-      setError((err as Error).message);
+      setTeamMsg({ ok: false, text: (err as Error).message });
     }
   }
 
@@ -44,11 +48,25 @@ export function TeamPage() {
     const { branchId, ...rest } = Object.fromEntries(new FormData(form)) as Record<string, string>;
     try {
       await api("/users/till", { method: "POST", body: JSON.stringify({ ...rest, ...(branchId ? { branchId } : {}) }) });
-      setError(`Till login created. ${rest.name} signs in at /till-login with shop code ${shopCode}, username ${rest.username!.toLowerCase()} and the PIN you chose.`);
+      setTillMsg({ ok: true, text: `Till login created. ${rest.name} signs in at /till-login with shop code ${shopCode}, username ${rest.username!.toLowerCase()} and the PIN you chose.` });
       form.reset();
       load();
     } catch (err) {
-      setError((err as Error).message);
+      setTillMsg({ ok: false, text: (err as Error).message });
+    }
+  }
+
+  async function addBranch(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const f = Object.fromEntries(new FormData(form)) as Record<string, string>;
+    try {
+      await api("/branches", { method: "POST", body: JSON.stringify({ name: f.name, code: f.code }) });
+      form.reset();
+      setBranchMsg({ ok: true, text: `Branch ${f.name} added.` });
+      load();
+    } catch (err) {
+      setBranchMsg({ ok: false, text: (err as Error).message });
     }
   }
 
@@ -57,9 +75,9 @@ export function TeamPage() {
     if (!password) return;
     try {
       await api(`/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ password }) });
-      setError(`Password changed for ${u.name}. Give it to them directly.`);
+      setTeamMsg({ ok: true, text: `Password changed for ${u.name}. Give it to them directly.` });
     } catch (err) {
-      setError((err as Error).message);
+      setTeamMsg({ ok: false, text: (err as Error).message });
     }
   }
 
@@ -98,8 +116,15 @@ export function TeamPage() {
             </tr>
           ))}</tbody>
         </table></div>
+        {teamMsg && <p className={`mt-3 text-sm ${teamMsg.ok ? "text-primary" : "text-critical"}`}>{teamMsg.text}</p>}
         <h3 className="mb-2 mt-6 font-display font-bold">Branches</h3>
         <ul className="text-sm">{branches.map((b) => <li key={b.id}>{b.name} <span className="text-muted">({b.code})</span></li>)}</ul>
+        <form onSubmit={addBranch} className="mt-3 flex flex-wrap gap-2">
+          <input name="name" placeholder="Branch name" required minLength={2} className="input max-w-[12rem]" />
+          <input name="code" placeholder="Code, e.g. WST" required minLength={2} maxLength={12} className="input max-w-[8rem] uppercase" />
+          <button className="btn-primary px-4">Add branch</button>
+        </form>
+        {branchMsg && <p className={`mt-2 text-sm ${branchMsg.ok ? "text-primary" : "text-critical"}`}>{branchMsg.text}</p>}
       </section>
       <div className="space-y-6">
       <form onSubmit={addTillLogin} className="space-y-3 rounded-xl border border-line bg-card p-5">
@@ -109,6 +134,7 @@ export function TeamPage() {
         <input name="username" placeholder="Username, e.g. mary" required autoCapitalize="none" autoComplete="off" pattern="[A-Za-z0-9._\-]{3,30}" title="3 to 30 letters or numbers, with no spaces" className="input" />
         <input name="pin" type="password" placeholder="4-digit PIN" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} title="4 digits" required autoComplete="new-password" className="input" />
         {branches.length > 1 && <select name="branchId" className="input"><option value="">Any branch</option>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>}
+        {tillMsg && <p className={`text-sm ${tillMsg.ok ? "text-primary" : "text-critical"}`}>{tillMsg.text}</p>}
         <button className="btn-primary w-full">Create till login</button>
       </form>
       <form onSubmit={addUser} className="space-y-3 rounded-xl border border-line bg-card p-5">

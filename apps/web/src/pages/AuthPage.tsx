@@ -49,6 +49,8 @@ export function AuthPage({ mode }: { mode: "login" | "register" | "till" }) {
       </aside>
       <main className="flex items-center justify-center p-6">
         <form onSubmit={onSubmit} className="w-full max-w-sm space-y-4">
+          {/* The brand panel is hidden below md, so phones get the wordmark here. */}
+          <span className="font-display text-2xl font-bold md:hidden">Biashara<span className="text-primary">POS</span></span>
           <h2 className="font-display text-2xl font-bold">{isTill ? "Till sign in" : isLogin ? "Sign in" : "Create your business"}</h2>
           {!isLogin && field("businessName", "Business name")}
           {!isLogin && field("ownerName", "Your name")}
@@ -62,6 +64,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" | "till" }) {
           {!isTill && field("email", "Email", "email")}
           {!isLogin && field("phone", "Phone (07… or 01…)", "tel")}
           {!isTill && field("password", "Password", "password")}
+          {!isLogin && <p className="-mt-2 text-xs text-muted">At least 10 characters</p>}
           {error && <p className="rounded-lg bg-critical/10 p-3 text-sm text-critical">{error}</p>}
           <button className="btn-primary w-full" disabled={busy}>{busy ? "Please wait…" : isLogin ? "Sign in" : "Create account"}</button>
           <p className="text-center text-sm text-muted">

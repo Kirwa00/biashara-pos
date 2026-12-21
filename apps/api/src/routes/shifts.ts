@@ -44,7 +44,8 @@ export const shiftRoutes = new Hono<AppEnv>()
   .get("/shifts/:id", async (c) => {
     const { sub, bid, role } = c.get("auth");
     return c.json(await withTenant(c.get("sql"), bid, async (tx) => {
-      const [s] = await tx`SELECT * FROM shifts WHERE id = ${c.req.param("id")}`;
+      // Join users so the Z-report prints the shift's cashier, not whoever is viewing it.
+      const [s] = await tx`SELECT s.*, u.name AS user_name FROM shifts s JOIN users u ON u.id = s.user_id WHERE s.id = ${c.req.param("id")}`;
       if (!s || (s.user_id !== sub && role === "CASHIER")) throw new HTTPException(404, { message: "Shift not found" });
       return summary(tx, s);
     }));

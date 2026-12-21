@@ -19,6 +19,27 @@ type CartLine = {
 
 type TenderMode = "CASH" | "MPESA_STK" | "MPESA_CODE" | "CARD" | "CREDIT";
 
+// Typing may pass through empty or partial values; the line only changes on a valid positive number, and blur falls back to the real quantity.
+function QtyInput({ value, onSet }: { value: number; onSet: (q: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      inputMode="decimal"
+      value={draft ?? String(value)}
+      onChange={(e) => {
+        const t = e.target.value;
+        if (!/^\d*\.?\d{0,3}$/.test(t)) return;
+        setDraft(t);
+        const n = Number(t);
+        if (t !== "" && n > 0) onSet(n);
+      }}
+      onFocus={(e) => e.target.select()}
+      onBlur={() => setDraft(null)}
+      className="num w-[3.5rem] bg-transparent px-1 text-center text-xs font-bold outline-none"
+    />
+  );
+}
+
 export function TillPage() {
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
@@ -39,9 +60,38 @@ export function TillPage() {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  // Customer picker
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [savingCustomer, setSavingCustomer] = useState(false);
+
   // Data
   const products = useLoad<Product[]>(`/products?limit=500${search ? `&q=${encodeURIComponent(search)}` : ""}`, [], search ? undefined : cacheKey("products"));
-  const customers = useLoad<Customer[]>("/customers", [], cacheKey("customers"));
+  const customers = useLoad<(Customer & { phone?: string | null })[]>("/customers", [], cacheKey("customers"));
+  const cq = customerQuery.trim().toLowerCase();
+  const customerMatches = customers.data
+    .filter((c) => !cq || c.name.toLowerCase().includes(cq) || (c.phone ?? "").toLowerCase().includes(cq))
+    .slice(0, 8);
+  async function saveCustomer() {
+    setSavingCustomer(true);
+    try {
+      const phone = newPhone.trim();
+      const c = await api<Customer>("/customers", { method: "POST", body: JSON.stringify({ name: newName.trim(), phone: phone || undefined }) });
+      setSelectedCustomer(c);
+      customers.reload();
+      setShowAdd(false);
+      setCustomerQuery("");
+      setNewName("");
+      setNewPhone("");
+    } catch (err) {
+      setMsg((err as Error).message);
+    } finally {
+      setSavingCustomer(false);
+    }
+  }
   const shift = useLoad<Shift | null>("/shifts/current", null, cashierCacheKey("shift"));
   // A warning only: the count can be out of date, especially offline, so the server stays the one that refuses.
   const stock = useLoad<{ enforced: boolean; items: { product_id: string; on_hand: string }[] } | null>("/till/stock", null, cashierCacheKey("stock"));
@@ -113,23 +163,46 @@ export function TillPage() {
     );
   };
 
+  // Typed quantity (up to 3 decimals, e.g. 1.5 kg); rounding keeps float noise out of the totals.
+  const setQuantity = (productId: string, qty: number) => {
+    const q = Math.round(qty * 1000) / 1000;
+    if (!(q > 0)) return;
+    setCart((current) => current.map((item) => (item.product.id === productId ? { ...item, quantity: q } : item)));
+  };
+
   const removeLine = (productId: string) => {
     setCart((current) => current.filter((item) => item.product.id !== productId));
   };
 
   // Barcode / Enter key handling
-  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && products.data.length > 0) {
-      e.preventDefault();
-      // If exact SKU or barcode match, or first search result
-      const match = products.data.find(
-        (p) => p.sku.toLowerCase() === search.trim().toLowerCase()
-      ) || products.data[0];
-      
-      if (match) {
-        addToCart(match);
-        setSearch("");
-      }
+  const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const text = search.trim();
+    if (!text) return;
+    const needle = text.toLowerCase();
+    // Ask the server for exactly what was typed: the grid's list may still belong to an earlier keystroke.
+    let found: Product[];
+    try {
+      found = await api<Product[]>(`/products?limit=20&q=${encodeURIComponent(text)}`);
+    } catch {
+      // Offline: use the cached list; the exact-or-single-match rule below still applies to it.
+      found = products.data;
+    }
+    const code = (p: Product) => [p.sku, (p as { barcode?: string | null }).barcode];
+    const match =
+      found.find((p) => code(p).some((c) => c && c.toLowerCase() === needle)) ||
+      (() => {
+        const partial = found.filter((p) => p.name.toLowerCase().includes(needle) || p.sku.toLowerCase().includes(needle));
+        return partial.length === 1 ? partial[0] : undefined;
+      })();
+    if (match) {
+      addToCart(match);
+      setMsg("");
+      setSearch("");
+      searchInputRef.current?.focus();
+    } else {
+      setMsg(`No product matches “${text}”`);
     }
   };
 
@@ -395,21 +468,54 @@ export function TillPage() {
               </button>
             )}
           </div>
-          <select
-            value={selectedCustomer?.id || ""}
-            onChange={(e) => {
-              const c = customers.data.find((cust) => cust.id === e.target.value);
-              setSelectedCustomer(c || null);
-            }}
-            className="input h-10 text-sm"
-          >
-            <option value="">Walk-in Customer (Standard Retail)</option>
-            {customers.data.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}{c.price_tier === "WHOLESALE" ? " (Wholesale)" : ""}
-              </option>
-            ))}
-          </select>
+          {selectedCustomer ? (
+            <div className="input flex h-10 items-center text-sm font-medium text-ink">
+              {selectedCustomer.name}{selectedCustomer.price_tier === "WHOLESALE" ? " (Wholesale)" : ""}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <input
+                value={customerQuery}
+                onChange={(e) => { setCustomerQuery(e.target.value); setNewName(e.target.value); }}
+                onFocus={() => setPickerOpen(true)}
+                onBlur={() => setPickerOpen(false)}
+                placeholder="Walk-in Customer · search name or phone"
+                className="input h-10 text-sm"
+              />
+              {showAdd ? (
+                <div className="space-y-1.5 rounded-lg border border-line bg-card p-2">
+                  <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Customer name" className="input h-9 text-sm" />
+                  <input value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder="Phone (optional) 07… / +254…" className="input h-9 text-sm" />
+                  <div className="flex gap-2">
+                    <button type="button" onClick={saveCustomer} disabled={!newName.trim() || savingCustomer} className="btn-primary h-8 px-3 text-xs">
+                      {savingCustomer ? "Saving…" : "Save"}
+                    </button>
+                    <button type="button" onClick={() => setShowAdd(false)} className="text-xs text-muted hover:text-ink">Cancel</button>
+                  </div>
+                </div>
+              ) : (pickerOpen || customerQuery.trim()) && (
+                // mousedown would blur the input and close the list before the click lands.
+                <div onMouseDown={(e) => e.preventDefault()} className="overflow-hidden rounded-lg border border-line bg-card text-sm">
+                  {customerMatches.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => { setSelectedCustomer(c); setCustomerQuery(""); }}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-surface"
+                    >
+                      <span className="truncate font-medium text-ink">{c.name}{c.price_tier === "WHOLESALE" ? " (Wholesale)" : ""}</span>
+                      {c.phone && <span className="num text-xs text-muted">{c.phone}</span>}
+                    </button>
+                  ))}
+                  {customerQuery.trim() && (
+                    <button type="button" onClick={() => { setNewName(customerQuery.trim()); setShowAdd(true); }} className="w-full px-3 py-2 text-left text-xs font-semibold text-primary hover:bg-surface">
+                      + Add “{customerQuery.trim()}” as a new customer
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Cart Itemized Lines */}
@@ -441,7 +547,7 @@ export function TillPage() {
                     >
                       -
                     </button>
-                    <span className="num px-2 text-xs font-bold">{line.quantity}</span>
+                    <QtyInput value={line.quantity} onSet={(q) => setQuantity(line.product.id, q)} />
                     <button
                       onClick={() => updateQuantity(line.product.id, 1)}
                       className="px-2.5 py-1 text-sm font-bold text-muted hover:text-ink"
@@ -509,7 +615,7 @@ export function TillPage() {
           </div>
 
           {/* Tender Mode Selector */}
-          <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-line bg-card p-1 text-xs font-semibold">
+          <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-line bg-card p-1 text-xs font-semibold sm:grid-cols-5">
             <button
               onClick={() => setTenderMode("CASH")}
               className={`rounded py-1.5 transition ${tenderMode === "CASH" ? "bg-navy text-white shadow-xs" : "text-muted hover:text-ink"}`}
@@ -527,6 +633,12 @@ export function TillPage() {
               className={`rounded py-1.5 transition ${tenderMode === "MPESA_STK" ? "bg-navy text-white shadow-xs" : "text-muted hover:text-ink"}`}
             >
               STK Push
+            </button>
+            <button
+              onClick={() => setTenderMode("CARD")}
+              className={`rounded py-1.5 transition ${tenderMode === "CARD" ? "bg-navy text-white shadow-xs" : "text-muted hover:text-ink"}`}
+            >
+              Card
             </button>
             <button
               onClick={() => setTenderMode("CREDIT")}
@@ -578,6 +690,19 @@ export function TillPage() {
                 className="input font-mono uppercase text-base"
               />
               <p className="mt-1 text-[11px] text-muted">Verified directly against PayHero API on checkout</p>
+            </div>
+          )}
+
+          {tenderMode === "CARD" && (
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase text-muted">Card slip / reference (optional)</label>
+              <input
+                value={cardRef}
+                onChange={(e) => setCardRef(e.target.value)}
+                placeholder="e.g. approval code"
+                className="input font-mono text-base"
+              />
+              <p className="mt-1 text-[11px] text-muted">Take the payment on the card machine first, then charge here</p>
             </div>
           )}
 

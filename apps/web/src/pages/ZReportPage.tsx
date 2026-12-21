@@ -7,6 +7,7 @@ type MethodTaking = { method: string; amount_cents: string; count: number };
 type Shift = {
   id: string;
   user_id: string;
+  user_name?: string;
   opened_at: string;
   closed_at: string | null;
   status: "OPEN" | "CLOSED";
@@ -33,7 +34,7 @@ export function ZReportPage() {
         {me.data?.business?.kra_pin && <p className="text-xs">KRA PIN: {me.data.business.kra_pin}</p>}
         <p className="mt-2 font-bold text-base">*** TILL Z-REPORT ***</p>
         <p className="text-xs">Shift #{s.id.slice(0, 8).toUpperCase()}</p>
-        <p className="text-xs">Cashier: {me.data?.user?.name ?? "Cashier"}</p>
+        <p className="text-xs">Cashier: {s.user_name ?? "Cashier"}</p>
       </div>
 
       <hr className="my-2 border-dashed" />

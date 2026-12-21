@@ -9,6 +9,7 @@ type Customer = {
   phone: string | null;
   email: string | null;
   kra_pin: string | null;
+  address?: string | null;
   price_tier: string;
   credit_limit_cents: string;
   payment_terms_days: number;
@@ -49,6 +50,7 @@ export function CustomersPage() {
   const [items, setItems] = useState<Customer[]>([]);
   const [q, setQ] = useState("");
   const [msg, setMsg] = useState("");
+  const [editing, setEditing] = useState<Customer | null>(null);
   const [selectedStatement, setSelectedStatement] = useState<CustomerStatement | null>(null);
   const [loadingStatement, setLoadingStatement] = useState(false);
 
@@ -74,15 +76,17 @@ export function CustomersPage() {
     }
   }
 
-  async function add(e: React.FormEvent<HTMLFormElement>) {
+  async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
     const f = Object.fromEntries(new FormData(form)) as Record<string, string>;
     try {
-      await api("/customers", {
-        method: "POST",
+      await api(editing ? `/customers/${editing.id}` : "/customers", {
+        method: editing ? "PUT" : "POST",
         body: JSON.stringify({
           name: f.name,
+          // PUT replaces every field; echo the address back since the form doesn't edit it.
+          address: editing?.address ?? undefined,
           phone: f.phone || undefined,
           email: f.email || undefined,
           kraPin: f.kraPin ? f.kraPin.toUpperCase() : undefined,
@@ -92,7 +96,8 @@ export function CustomersPage() {
         }),
       });
       form.reset();
-      setMsg("Customer added successfully.");
+      setMsg(editing ? "Customer updated." : "Customer added successfully.");
+      setEditing(null);
       load();
     } catch (err) {
       setMsg((err as Error).message);
@@ -136,7 +141,7 @@ export function CustomersPage() {
                   <th>Price Tier</th>
                   <th className="text-right">Credit Limit</th>
                   <th className="text-right">Terms</th>
-                  <th className="text-right">Statement</th>
+                  <th className="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -152,7 +157,13 @@ export function CustomersPage() {
                     </td>
                     <td className="num text-right font-medium">{formatKes(Number(c.credit_limit_cents))}</td>
                     <td className="text-right text-xs text-muted">{c.payment_terms_days} days</td>
-                    <td className="text-right">
+                    <td className="space-x-2 whitespace-nowrap text-right">
+                      <button
+                        onClick={() => { setEditing(c); setMsg(""); }}
+                        className="rounded bg-surface px-2.5 py-1 text-xs font-bold text-ink hover:bg-line"
+                      >
+                        Edit
+                      </button>
                       <button
                         onClick={() => openStatement(c.id)}
                         className="rounded bg-primary/10 px-2.5 py-1 text-xs font-bold text-primary hover:bg-primary/20"
@@ -175,31 +186,31 @@ export function CustomersPage() {
         </Card>
 
         {/* Add Customer Form */}
-        <Card title="Add New Customer">
-          <form onSubmit={add} className="space-y-3">
+        <Card title={editing ? "Edit Customer" : "Add New Customer"}>
+          <form key={editing?.id ?? "new"} onSubmit={save} className="space-y-3">
             <div>
               <label className="mb-1 block text-xs font-semibold uppercase text-muted">Business / Individual Name</label>
-              <input name="name" placeholder="e.g. Mega Agro Supplies Ltd" required className="input" />
+              <input name="name" placeholder="e.g. Mega Agro Supplies Ltd" required defaultValue={editing?.name} className="input" />
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-semibold uppercase text-muted">Phone Number</label>
-              <input name="phone" placeholder="0712345678" inputMode="tel" className="input" />
+              <input name="phone" placeholder="0712345678" inputMode="tel" defaultValue={editing?.phone ?? ""} className="input" />
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-semibold uppercase text-muted">Email Address (Optional)</label>
-              <input name="email" type="email" placeholder="accounts@business.co.ke" className="input" />
+              <input name="email" type="email" placeholder="accounts@business.co.ke" defaultValue={editing?.email ?? ""} className="input" />
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-semibold uppercase text-muted">KRA PIN (for eTIMS Invoicing)</label>
-              <input name="kraPin" placeholder="P051234567Z" className="input uppercase font-mono" />
+              <input name="kraPin" placeholder="P051234567Z" defaultValue={editing?.kra_pin ?? ""} className="input uppercase font-mono" />
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-semibold uppercase text-muted">Price Tier</label>
-              <select name="priceTier" className="input">
+              <select name="priceTier" defaultValue={editing?.price_tier ?? "RETAIL"} className="input">
                 <option value="RETAIL">Standard Retail Tier</option>
                 <option value="WHOLESALE">Wholesale Volume Tier</option>
               </select>
@@ -208,15 +219,21 @@ export function CustomersPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold uppercase text-muted">Credit Limit (KES)</label>
-                <input name="credit" placeholder="0.00" inputMode="decimal" className="input" />
+                <input name="credit" placeholder="0 = no credit" inputMode="decimal" defaultValue={editing ? String(Number(editing.credit_limit_cents) / 100) : ""} className="input" />
+                <p className="mt-1 text-xs text-muted">0 or blank means no credit allowed.</p>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold uppercase text-muted">Terms (Days)</label>
-                <input name="terms" placeholder="30" defaultValue="30" inputMode="numeric" className="input" />
+                <input name="terms" placeholder="30" defaultValue={editing ? String(editing.payment_terms_days) : "30"} inputMode="numeric" className="input" />
               </div>
             </div>
 
-            <button className="btn-primary w-full mt-2">Save Customer Profile</button>
+            <button className="btn-primary w-full mt-2">{editing ? "Update Customer" : "Save Customer Profile"}</button>
+            {editing && (
+              <button type="button" onClick={() => setEditing(null)} className="w-full rounded-lg border border-line px-4 py-2 text-sm font-semibold hover:bg-surface">
+                Cancel
+              </button>
+            )}
           </form>
         </Card>
       </div>
