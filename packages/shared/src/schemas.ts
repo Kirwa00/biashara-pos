@@ -104,7 +104,8 @@ export const paymentInputSchema = z.object({
   method: z.enum(PAYMENT_METHODS),
   amountCents: z.number().int().positive(),
   reference: z.string().trim().min(3).max(40).optional(),
-}).refine((p) => p.method === "CASH" || !!p.reference, { message: "Enter the transaction code", path: ["reference"] });
+  // A card slip number is often not to hand; M-Pesa and bank payments must name theirs.
+}).refine((p) => p.method === "CASH" || p.method === "CARD" || !!p.reference, { message: "Enter the transaction code", path: ["reference"] });
 export const documentSchema = z.object({
   type: z.enum(["QUOTE", "INVOICE", "SALE"]),
   branchId: z.string().uuid().optional(),

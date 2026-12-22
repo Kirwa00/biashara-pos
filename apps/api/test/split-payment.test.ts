@@ -21,6 +21,8 @@ describe("split payment at the till", () => {
 
     // A walk-in sale must be paid in full, and parts may not exceed the total.
     expect((await post("/v1/documents", { type: "SALE", lines, payments: [{ method: "CASH", amountCents: 40000 }, { method: "CARD", amountCents: 50000 }] }, t)).status).toBe(422);
+    // A card part needs no slip reference.
+    expect((await post("/v1/documents", { type: "SALE", lines: [{ productId: p.id, quantity: 1 }], payments: [{ method: "CARD", amountCents: 50000 }] }, t)).status).toBe(201);
     expect((await post("/v1/documents", { type: "SALE", lines, payments: [{ method: "CASH", amountCents: 60000 }, { method: "CARD", amountCents: 50000 }] }, t)).status).toBe(422);
 
     const sale = await json(post("/v1/documents", { type: "SALE", lines, payments: [{ method: "CASH", amountCents: 60000 }, { method: "CARD", amountCents: 40000, reference: "APPR-77" }] }, t));
