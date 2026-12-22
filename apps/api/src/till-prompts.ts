@@ -101,3 +101,21 @@ export async function tillPromptStatus(env: Env, sql: postgres.Sql, bid: string,
   await settleTillPrompt(env, sql, bid, id);
   return read();
 }
+
+/**
+ * Every 15 minutes: re-checks prompts still waiting after 2 minutes (up to 3 days old) with PayHero, so a paid sale whose
+ * callback was lost or failed, and that the till stopped polling, is still recorded. One failure doesn't stop the rest.
+ */
+export async function recoverTillPrompts(env: Env, sql: postgres.Sql) {
+  const ids = (await sql`SELECT id FROM job_business_ids()`).map((r) => r.id as string);
+  let checked = 0, failed = 0;
+  for (const bid of ids) {
+    const waiting = await withTenant(sql, bid, (tx) => tx`SELECT id FROM till_prompts WHERE status = 'PENDING' AND provider_ref IS NOT NULL
+      AND created_at < now() - interval '2 minutes' AND created_at > now() - interval '3 days' ORDER BY created_at LIMIT 50`);
+    for (const p of waiting) {
+      checked++;
+      try { await settleTillPrompt(env, sql, bid, p.id as string); } catch (err) { failed++; console.error("till prompt recovery", p.id, err); }
+    }
+  }
+  return { checked, failed };
+}
