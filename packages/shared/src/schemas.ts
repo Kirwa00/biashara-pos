@@ -98,7 +98,8 @@ export const stockCountSchema = z.object({
   lines: z.array(z.object({ productId: z.string().uuid(), counted: stockQty.refine((n) => n >= 0, "Cannot be negative") })).min(1).max(5000),
 });
 
-const docLine = z.object({ productId: z.string().uuid(), quantity: stockQty.refine((n) => n > 0, "Must be positive") });
+/** discountCents: money off this line (tax-inclusive when the price is); only roles with sales.discount.override may send it. */
+const docLine = z.object({ productId: z.string().uuid(), quantity: stockQty.refine((n) => n > 0, "Must be positive"), discountCents: z.number().int().nonnegative().optional() });
 export const PAYMENT_METHODS = ["CASH", "MPESA", "CARD", "BANK"] as const;
 export const paymentInputSchema = z.object({
   method: z.enum(PAYMENT_METHODS),

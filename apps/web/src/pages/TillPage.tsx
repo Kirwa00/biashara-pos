@@ -1,4 +1,4 @@
-import { computeLine, formatKes, toCents, unitPrice, type TaxCode } from "@kpos/shared";
+import { can, computeLine, formatKes, toCents, unitPrice, type Role, type TaxCode } from "@kpos/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
@@ -16,6 +16,9 @@ type CartLine = {
   product: Product;
   quantity: number;
 };
+
+/** KES typed by the cashier as cents; 0 for empty or invalid input. */
+const kesToCents = (v: string) => { try { return v.trim() ? Math.max(toCents(v.trim()), 0) : 0; } catch { return 0; } };
 
 type TenderMode = "CASH" | "MPESA_STK" | "MPESA_CODE" | "CARD" | "CREDIT";
 
@@ -69,6 +72,12 @@ export function TillPage() {
   const [savingCustomer, setSavingCustomer] = useState(false);
 
   // Data
+  // Discounts are for managers and the owner; the server refuses them from anyone else too.
+  const me = useLoad<{ user: { role: Role } } | null>("/me", null, cacheKey("me"));
+  const canDiscount = !!me.data && can(me.data.user.role, "sales.discount.override");
+  const [lineDiscounts, setLineDiscounts] = useState<Record<string, string>>({});
+  const [openDiscount, setOpenDiscount] = useState<string | null>(null);
+  const [saleDiscount, setSaleDiscount] = useState("");
   const products = useLoad<Product[]>(`/products?limit=500${search ? `&q=${encodeURIComponent(search)}` : ""}`, [], search ? undefined : cacheKey("products"));
   const customers = useLoad<(Customer & { phone?: string | null })[]>("/customers", [], cacheKey("customers"));
   const cq = customerQuery.trim().toLowerCase();
@@ -122,6 +131,10 @@ export function TillPage() {
         setMsg(`M-Pesa payment received from ${phone} (${p.reference}).`);
         setLastSale({ id: p.document_id!, number: p.number!, total_cents: p.total_cents!, change_cents: 0 });
         setCart([]);
+      setLineDiscounts({});
+      setSaleDiscount("");
+        setLineDiscounts({});
+        setSaleDiscount("");
         shift.reload();
         stock.reload();
         return;
@@ -219,14 +232,39 @@ export function TillPage() {
     );
   };
 
-  const getLineTotals = ({ product: p, quantity }: CartLine) => {
+  const grossOf = (l: CartLine) => Math.round(getLinePriceCents(l.product, l.quantity) * l.quantity);
+  // Each line's own discount, then a whole-sale discount shared across lines by what is left of each,
+  // the last line taking the rounding so the shares add up exactly. Never more than a line's price.
+  const discountByLine = (() => {
+    const own = cart.map((l) => (canDiscount ? Math.min(kesToCents(lineDiscounts[l.product.id] ?? ""), grossOf(l)) : 0));
+    const base = cart.map((l, i) => grossOf(l) - own[i]!);
+    const pool = Math.min(canDiscount ? kesToCents(saleDiscount) : 0, base.reduce((t, b) => t + b, 0));
+    const totalBase = base.reduce((t, b) => t + b, 0);
+    let given = 0;
+    const out = new Map<string, number>();
+    cart.forEach((l, i) => {
+      const share = i === cart.length - 1 ? pool - given : totalBase ? Math.min(Math.round((pool * base[i]!) / totalBase), base[i]!) : 0;
+      given += share;
+      out.set(l.product.id, own[i]! + share);
+    });
+    return out;
+  })();
+  const cartDiscountCents = [...discountByLine.values()].reduce((t, d) => t + d, 0);
+
+  const getLineTotals = (line: CartLine) => {
+    const { product: p, quantity } = line;
     return computeLine({
       quantity,
       taxCode: p.tax_code as TaxCode,
       priceIncludesTax: p.price_includes_tax,
       unitPriceCents: getLinePriceCents(p, quantity),
+      discountCents: discountByLine.get(p.id) ?? 0,
     });
   };
+  const linePayload = () => cart.map((l) => {
+    const d = discountByLine.get(l.product.id) ?? 0;
+    return { productId: l.product.id, quantity: l.quantity, ...(d > 0 ? { discountCents: d } : {}) };
+  });
 
   const cartTotalCents = cart.reduce((sum, line) => sum + getLineTotals(line).totalCents, 0);
   const cartTaxCents = cart.reduce((sum, line) => sum + getLineTotals(line).taxCents, 0);
@@ -257,7 +295,7 @@ export function TillPage() {
         const { promptId } = await api<{ promptId: string }>("/payments/till-prompts", {
           method: "POST",
           body: JSON.stringify({ idempotencyKey: crypto.randomUUID(), phone, expectedTotalCents: cartTotalCents, customerId: selectedCustomer?.id || undefined,
-            lines: cart.map((l) => ({ productId: l.product.id, quantity: l.quantity })) }),
+            lines: linePayload() }),
         });
         setMsg(`M-Pesa prompt sent to ${phone}. Waiting for the customer to enter their PIN…`);
         await pollStk(promptId, phone);
@@ -284,7 +322,7 @@ export function TillPage() {
         // The server must agree with what the till showed (same customer price tier); a repriced sale is refused, not altered.
         expectedTotalCents: cartTotalCents,
         customerId: selectedCustomer?.id || undefined,
-        lines: cart.map((l) => ({ productId: l.product.id, quantity: l.quantity })),
+        lines: linePayload(),
         payments,
       };
       let doc: { id: string; number: number; total_cents: string };
@@ -297,6 +335,10 @@ export function TillPage() {
         setOutbox(readOutbox());
         setLastSale(null);
         setCart([]);
+      setLineDiscounts({});
+      setSaleDiscount("");
+        setLineDiscounts({});
+        setSaleDiscount("");
         setCashTendered("");
         setCardRef("");
         setMsg(`Offline: sale saved on this device and will sync automatically.${changeDueCents > 0 ? ` Change due ${formatKes(changeDueCents)}.` : ""}`);
@@ -312,6 +354,8 @@ export function TillPage() {
 
       // Clear Cart & Tenders
       setCart([]);
+      setLineDiscounts({});
+      setSaleDiscount("");
       setCashTendered("");
       setMpesaCode("");
       setCardRef("");
@@ -533,6 +577,21 @@ export function TillPage() {
                   </div>
                   <span className="num font-semibold text-sm text-ink">{formatKes(totals.totalCents)}</span>
                 </div>
+                {(discountByLine.get(line.product.id) ?? 0) > 0 && (
+                  <p className="num text-xs font-semibold text-primary">Discount −{formatKes(discountByLine.get(line.product.id)!)}</p>
+                )}
+                {canDiscount && openDiscount === line.product.id && (
+                  <input
+                    autoFocus
+                    inputMode="decimal"
+                    value={lineDiscounts[line.product.id] ?? ""}
+                    onChange={(e) => setLineDiscounts((d) => ({ ...d, [line.product.id]: e.target.value }))}
+                    onBlur={() => setOpenDiscount(null)}
+                    placeholder="KES off this line"
+                    aria-label={`Discount on ${line.product.name}`}
+                    className="input mt-1 h-8 text-sm"
+                  />
+                )}
                 {shortOf(line) !== null && (
                   <p className="mt-1 text-xs font-semibold text-critical">
                     {shortOf(line)! <= 0 ? "Out of stock" : `Only ${shortOf(line)} in stock`}{stock.data?.enforced ? ": this sale will be refused. Remove it or add stock first." : "."}
@@ -555,12 +614,19 @@ export function TillPage() {
                       +
                     </button>
                   </div>
-                  <button
-                    onClick={() => removeLine(line.product.id)}
-                    className="text-xs text-critical hover:underline"
-                  >
-                    Remove
-                  </button>
+                  <div className="flex items-center gap-3">
+                    {canDiscount && (
+                      <button onClick={() => setOpenDiscount(line.product.id)} className="text-xs font-semibold text-primary hover:underline">
+                        Discount
+                      </button>
+                    )}
+                    <button
+                      onClick={() => removeLine(line.product.id)}
+                      className="text-xs text-critical hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -600,12 +666,24 @@ export function TillPage() {
 
           {/* Totals Breakdown */}
           <div className="space-y-1.5 text-xs text-muted">
+            {canDiscount && cart.length > 0 && (
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="sale-discount">Discount on whole sale</label>
+                <input id="sale-discount" inputMode="decimal" value={saleDiscount} onChange={(e) => setSaleDiscount(e.target.value)} placeholder="KES" className="input h-8 w-28 text-right text-sm" />
+              </div>
+            )}
+            {cartDiscountCents > 0 && (
+              <div className="flex justify-between font-semibold text-primary">
+                <span>Discounts</span>
+                <span className="num">−{formatKes(cartDiscountCents)}</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span>Taxable Net</span>
               <span className="num">{formatKes(cartNetCents)}</span>
             </div>
             <div className="flex justify-between">
-              <span>16% Output VAT</span>
+              <span>VAT</span>
               <span className="num">{formatKes(cartTaxCents)}</span>
             </div>
             <div className="flex justify-between pt-1 text-base font-bold text-ink border-t border-line">
