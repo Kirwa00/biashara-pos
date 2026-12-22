@@ -28,10 +28,12 @@ describe("split payment at the till", () => {
     const sale = await json(post("/v1/documents", { type: "SALE", lines, payments: [{ method: "CASH", amountCents: 60000 }, { method: "CARD", amountCents: 40000, reference: "APPR-77" }] }, t));
     expect(sale).toMatchObject({ status: "PAID", total_cents: "100000", paid_cents: "100000" });
     const detail = await json(call(`/v1/documents/${sale.id}`, { token: t }));
-    expect(detail.payments.map((x: any) => [x.method, x.amount_cents])).toEqual([["CASH", "60000"], ["CARD", "40000"]]);
+    // Both parts are saved in one transaction, so their order is not fixed.
+    expect(detail.payments.map((x: any) => [x.method, x.amount_cents]).sort()).toEqual([["CARD", "40000"], ["CASH", "60000"]]);
 
     const shift = await json(call("/v1/shifts/current", { token: t }));
-    expect(shift.by_method.map((m: any) => [m.method, Number(m.amount_cents)])).toEqual([["CARD", 40000], ["CASH", 60000]]);
+    // Card: the 500 single-card sale above plus this 400 part.
+    expect(shift.by_method.map((m: any) => [m.method, Number(m.amount_cents)])).toEqual([["CARD", 90000], ["CASH", 60000]]);
     expect(shift.expected_cash_cents).toBe(60000);
   });
 });
