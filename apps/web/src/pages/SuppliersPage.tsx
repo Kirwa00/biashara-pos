@@ -1,7 +1,7 @@
 import { formatKes, toCents } from "@kpos/shared";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
-import { Card, Note, ProductSelect, formData, useLoad, type Product } from "./ui";
+import { Card, Note, formData, useLoad, type Product } from "./ui";
 
 type Supplier = {
   id: string;
@@ -22,17 +22,28 @@ type Purchase = {
   created_at: string;
 };
 
+/** cost_cents and barcode are only present for roles that may see them. */
+type FoundProduct = Product & { barcode?: string | null; cost_cents?: string | null };
+type Line = { productId: string; sku: string; name: string; qty: string; cost: string };
+
+const QTY_RE = /^\d+(\.\d{1,3})?$/;
+const COST_RE = /^\d+(\.\d{1,2})?$/;
+const lineQty = (l: Line) => (QTY_RE.test(l.qty.trim()) && Number(l.qty) > 0 ? Number(l.qty) : 0);
+const lineCostCents = (l: Line) => (COST_RE.test(l.cost.trim()) ? toCents(l.cost) : null);
+// Qty has at most 3 decimals, so round to whole cents rather than let float noise through.
+const lineTotalCents = (l: Line) => Math.round(lineQty(l) * (lineCostCents(l) ?? 0));
+
 export function SuppliersPage() {
   const suppliers = useLoad<Supplier[]>("/suppliers", []);
   const purchases = useLoad<Purchase[]>("/purchases", []);
-  const products = useLoad<Product[]>("/products?limit=500", []);
 
   // Form State
   const [supplierId, setSupplierId] = useState("");
   const [supplierRef, setSupplierRef] = useState("");
-  const [productId, setProductId] = useState("");
-  const [quantity, setQuantity] = useState("");
-  const [unitCost, setUnitCost] = useState("");
+  const [lines, setLines] = useState<Line[]>([]);
+  const [scan, setScan] = useState("");
+  const [matches, setMatches] = useState<FoundProduct[]>([]);
+  const [scanMsg, setScanMsg] = useState("");
 
   const [newSupName, setNewSupName] = useState("");
   const [newSupPhone, setNewSupPhone] = useState("");
@@ -42,10 +53,59 @@ export function SuppliersPage() {
   const [msg, setMsg] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Suggestions while typing; the cancelled flag drops answers that arrive after a newer keystroke.
+  useEffect(() => {
+    const q = scan.trim();
+    if (!q) { setMatches([]); return; }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      api<FoundProduct[]>(`/products?limit=20&q=${encodeURIComponent(q)}`)
+        .then((r) => { if (!cancelled) setMatches(r.slice(0, 8)); })
+        .catch(() => { if (!cancelled) setMatches([]); });
+    }, 200);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [scan]);
+
+  function addProduct(p: FoundProduct) {
+    setLines((cur) => {
+      const i = cur.findIndex((l) => l.productId === p.id);
+      if (i >= 0) return cur.map((l, j) => (j === i ? { ...l, qty: String(Math.round((Number(l.qty || 0) + 1) * 1000) / 1000) } : l));
+      const cost = p.cost_cents != null && Number(p.cost_cents) > 0 ? (Number(p.cost_cents) / 100).toFixed(2) : "";
+      return [...cur, { productId: p.id, sku: p.sku, name: p.name, qty: "1", cost }];
+    });
+    setScan("");
+    setMatches([]);
+    setScanMsg("");
+  }
+
+  async function handleScanEnter(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== "Enter") return;
+    e.preventDefault(); // Enter must not submit the whole delivery
+    const q = scan.trim();
+    if (!q) return;
+    setScanMsg("");
+    try {
+      const found = await api<FoundProduct[]>(`/products?limit=20&q=${encodeURIComponent(q)}`);
+      const lc = q.toLowerCase();
+      const exact = found.find((p) => p.sku.toLowerCase() === lc || (p.barcode ?? "").toLowerCase() === lc);
+      const hit = exact ?? (found.length === 1 ? found[0] : undefined);
+      if (hit) addProduct(hit);
+      else setScanMsg("No product matches");
+    } catch (err) {
+      setScanMsg((err as Error).message);
+    }
+  }
+
+  const patchLine = (id: string, patch: Partial<Line>) =>
+    setLines((cur) => cur.map((l) => (l.productId === id ? { ...l, ...patch } : l)));
+
+  const deliveryTotalCents = lines.reduce((sum, l) => sum + lineTotalCents(l), 0);
+  const canSave = !!supplierId && lines.length > 0 && lines.every((l) => lineQty(l) > 0 && lineCostCents(l) !== null);
+
   async function handleReceiveStock(e: React.FormEvent) {
     e.preventDefault();
-    if (!supplierId || !productId || !quantity || !unitCost) {
-      setMsg("Please fill in all receiving fields.");
+    if (!canSave) {
+      setMsg("Pick a supplier and give every line a quantity and a unit cost.");
       return;
     }
 
@@ -56,21 +116,16 @@ export function SuppliersPage() {
         method: "POST",
         body: JSON.stringify({
           supplierId,
-          supplierRef: supplierRef || undefined,
-          lines: [
-            {
-              productId,
-              quantity: Number(quantity),
-              unitCostCents: toCents(unitCost),
-            },
-          ],
+          supplierRef: supplierRef.trim() || undefined,
+          lines: lines.map((l) => ({ productId: l.productId, quantity: lineQty(l), unitCostCents: lineCostCents(l) })),
         }),
       });
 
-      setMsg(`GRN #${res.number} received. Stock ledger and average cost updated.`);
-      setProductId("");
-      setQuantity("");
-      setUnitCost("");
+      setMsg(`GRN #${res.number} received: ${lines.length} item${lines.length === 1 ? "" : "s"}, ${formatKes(Number(res.total_cents))}. Stock ledger and average cost updated.`);
+      setLines([]);
+      setScan("");
+      setMatches([]);
+      setScanMsg("");
       setSupplierRef("");
       purchases.reload();
       suppliers.reload();
@@ -149,6 +204,126 @@ export function SuppliersPage() {
 
       <Note msg={msg || purchases.msg || suppliers.msg} />
 
+      {/* Receive Stock Form: a whole delivery in one GRN */}
+      <Card title="Receive Stock (Intake)">
+        <form onSubmit={handleReceiveStock} className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase text-muted">Supplier</label>
+              <select required value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className="input">
+                <option value="">Select Vendor…</option>
+                {suppliers.data.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold uppercase text-muted">
+                Supplier Delivery / Invoice Ref #
+              </label>
+              <input
+                placeholder="e.g. INV-99214"
+                value={supplierRef}
+                onChange={(e) => setSupplierRef(e.target.value)}
+                className="input font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="relative">
+            <label className="mb-1 block text-xs font-semibold uppercase text-muted">Scan or search to add</label>
+            <input
+              value={scan}
+              onChange={(e) => { setScan(e.target.value); setScanMsg(""); }}
+              onKeyDown={handleScanEnter}
+              placeholder="Scan barcode, or type SKU / name, then Enter"
+              className="input"
+              autoComplete="off"
+            />
+            {scanMsg && <p className="mt-1 text-xs font-semibold text-red-600">{scanMsg}</p>}
+            {matches.length > 0 && (
+              <div className="mt-1 flex flex-col gap-1">
+                {matches.map((p) => (
+                  <button
+                    type="button"
+                    key={p.id}
+                    onClick={() => addProduct(p)}
+                    className="rounded-lg border border-line bg-surface px-3 py-2 text-left text-sm hover:bg-line transition"
+                  >
+                    <span className="font-mono text-xs text-muted">{p.sku}</span> — {p.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {lines.length > 0 && (
+            <div className="space-y-2">
+              {/* Column headers only where lines render as table rows (sm and up); below that each line is a card. */}
+              <div className="hidden sm:grid sm:grid-cols-[1fr_7rem_9rem_8rem_2.5rem] gap-3 border-b border-line pb-2 text-xs font-semibold uppercase text-muted">
+                <span>Product</span><span>Qty</span><span>Unit cost (KES)</span><span className="text-right">Line total</span><span />
+              </div>
+              {lines.map((l) => (
+                <div
+                  key={l.productId}
+                  className="space-y-2 rounded-lg border border-line p-3 sm:grid sm:grid-cols-[1fr_7rem_9rem_8rem_2.5rem] sm:items-center sm:gap-3 sm:space-y-0 sm:rounded-none sm:border-0 sm:border-b sm:p-0 sm:pb-2"
+                >
+                  <div className="min-w-0 text-sm">
+                    <p className="truncate font-medium">{l.name}</p>
+                    <p className="font-mono text-xs text-muted">{l.sku}</p>
+                  </div>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-semibold uppercase text-muted sm:hidden">Qty</span>
+                    <input
+                      inputMode="decimal"
+                      aria-label={`Quantity for ${l.name}`}
+                      value={l.qty}
+                      onChange={(e) => patchLine(l.productId, { qty: e.target.value })}
+                      className={`input font-bold ${l.qty && !lineQty(l) ? "border-red-500" : ""}`}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-semibold uppercase text-muted sm:hidden">Unit cost (KES)</span>
+                    <input
+                      inputMode="decimal"
+                      aria-label={`Unit cost for ${l.name}`}
+                      placeholder="0.00"
+                      value={l.cost}
+                      onChange={(e) => patchLine(l.productId, { cost: e.target.value })}
+                      className={`input font-bold ${lineCostCents(l) === null ? "border-red-500" : ""}`}
+                    />
+                  </label>
+                  <div className="flex items-center justify-between sm:block sm:text-right">
+                    <span className="text-xs font-semibold uppercase text-muted sm:hidden">Line total</span>
+                    <span className="num font-bold">{formatKes(lineTotalCents(l))}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLines((cur) => cur.filter((x) => x.productId !== l.productId))}
+                    aria-label={`Remove ${l.name}`}
+                    className="w-full rounded-lg border border-line py-2 text-sm font-bold text-muted hover:bg-line transition sm:w-auto sm:border-0 sm:py-0"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-xs font-semibold uppercase text-muted">Delivery total</span>
+                <span className="num font-display text-xl font-bold text-primary">{formatKes(deliveryTotalCents)}</span>
+              </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-muted">
+            Rule: Inventory increases and weighted average cost re-calculates automatically upon GRN intake.
+          </p>
+
+          <button type="submit" disabled={isSubmitting || !canSave} className="btn-primary w-full sm:w-auto sm:px-8">
+            {isSubmitting ? "Posting to Ledger…" : "Save delivery"}
+          </button>
+        </form>
+      </Card>
+
       <div className="grid gap-6 xl:grid-cols-3">
         {/* GRN History Table (2 Cols) */}
         <Card title="Goods Received Notes (GRN Ledger)" className="xl:col-span-2">
@@ -178,7 +353,7 @@ export function SuppliersPage() {
                 {purchases.data.length === 0 && (
                   <tr>
                     <td colSpan={5} className="py-8 text-center text-muted">
-                      No purchase intake records found. Receive stock using the form on the right.
+                      No purchase intake records found. Receive stock using the form above.
                     </td>
                   </tr>
                 )}
@@ -189,97 +364,6 @@ export function SuppliersPage() {
 
         {/* Action Panels */}
         <div className="space-y-6">
-          {/* Receive Stock Form */}
-          <Card title="Receive Stock (Intake)">
-            <form onSubmit={handleReceiveStock} className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold uppercase text-muted">Supplier</label>
-                <select
-                  required
-                  value={supplierId}
-                  onChange={(e) => setSupplierId(e.target.value)}
-                  className="input"
-                >
-                  <option value="">Select Vendor…</option>
-                  {suppliers.data.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold uppercase text-muted">Product</label>
-                <select
-                  required
-                  value={productId}
-                  onChange={(e) => setProductId(e.target.value)}
-                  className="input"
-                >
-                  <option value="">Select Product…</option>
-                  {products.data.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.sku} — {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold uppercase text-muted">Intake Qty</label>
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0.001"
-                    required
-                    placeholder="e.g. 50"
-                    value={quantity}
-                    onChange={(e) => setQuantity(e.target.value)}
-                    className="input font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold uppercase text-muted">Unit Cost (KES)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    placeholder="KES 240.00"
-                    value={unitCost}
-                    onChange={(e) => setUnitCost(e.target.value)}
-                    className="input font-bold"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold uppercase text-muted">
-                  Supplier Delivery / Invoice Ref #
-                </label>
-                <input
-                  placeholder="e.g. INV-99214"
-                  value={supplierRef}
-                  onChange={(e) => setSupplierRef(e.target.value)}
-                  className="input font-mono"
-                />
-              </div>
-
-              <p className="text-[11px] text-muted">
-                Rule: Inventory increases and weighted average cost re-calculates automatically upon GRN intake.
-              </p>
-
-              <button
-                type="submit"
-                disabled={isSubmitting || !supplierId || !productId}
-                className="btn-primary w-full"
-              >
-                {isSubmitting ? "Posting to Ledger…" : "Post Goods Intake (GRN)"}
-              </button>
-            </form>
-          </Card>
-
           {suppliers.data.some((s) => s.balance_cents !== undefined) && <Card title="What you owe suppliers">
             {suppliers.data.filter((s) => Number(s.balance_cents) !== 0).map((s) => (
               <div key={s.id} className="flex justify-between border-t border-line py-2 text-sm"><span>{s.name}</span><span className="num font-semibold">{formatKes(Number(s.balance_cents))}</span></div>
