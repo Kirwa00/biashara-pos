@@ -11,7 +11,7 @@ import type { AppEnv, Env } from "../env";
 import type postgres from "postgres";
 import { checkPayHero, checkSavedPayHero, key, promptOutcome, stkPush, toPhone254 } from "../payhero";
 import { settleTillPrompt, startTillPrompt, tillPromptStatus } from "../till-prompts";
-import { applyPayment } from "./documents";
+import { applyPayment, assertCanDiscount } from "./documents";
 import { currentShiftId } from "./shifts";
 
 /** A prompt waiting longer than this is re-checked with PayHero before a new prompt may claim its amount. */
@@ -120,7 +120,8 @@ export const paymentRoutes = new Hono<AppEnv>()
   })
   /** From the till: the sale is recorded only once the money is confirmed. */
   .post("/payments/till-prompts", requirePermission("sales.create"), requirePermission("payments.record"), zValidator("json", tillPromptSchema), async (c) => {
-    const { sub, bid } = c.get("auth");
+    const { sub, bid, role } = c.get("auth");
+    assertCanDiscount(role, c.req.valid("json").lines);
     return c.json(await startTillPrompt(c.env, c.get("sql"), { bid, sub }, c.req.valid("json"), new URL(c.req.url).origin), 202);
   })
   .get("/payments/till-prompts/:id", async (c) => {

@@ -9,7 +9,7 @@ import { createDocument, priceLines } from "./routes/documents";
 import { requireOpenShift } from "./routes/shifts";
 import { resolveBranch } from "./routes/stock";
 
-type Line = { product_id: string; quantity: number; description: string; unit_price_cents: string; tax_code: string; net_cents: string; tax_cents: string; total_cents: string };
+type Line = { product_id: string; quantity: number; description: string; unit_price_cents: string; tax_code: string; net_cents: string; tax_cents: string; total_cents: string; discount_cents?: string };
 
 /** Prices the sale and sends the prompt. Nothing is recorded as a sale yet: that happens in settleTillPrompt, once the money is confirmed. */
 export async function startTillPrompt(env: Env, sql: postgres.Sql, ctx: { bid: string; sub: string }, body: z.infer<typeof tillPromptSchema>, origin: string) {
@@ -34,7 +34,7 @@ export async function startTillPrompt(env: Env, sql: postgres.Sql, ctx: { bid: s
       if (Number(bal?.on_hand ?? 0) < l.quantity) throw new HTTPException(409, { message: `Insufficient stock of ${l.p.name}: ${Number(bal?.on_hand ?? 0)} on hand` });
     }
     const lines: Line[] = priced.map((l) => ({ product_id: l.productId, quantity: l.quantity, description: l.p.name as string, unit_price_cents: String(l.price), tax_code: l.p.tax_code as string,
-      net_cents: String(l.t.netCents), tax_cents: String(l.t.taxCents), total_cents: String(l.t.totalCents) }));
+      net_cents: String(l.t.netCents), tax_cents: String(l.t.taxCents), total_cents: String(l.t.totalCents), discount_cents: String(l.discount) }));
     const [prompt] = await tx`INSERT INTO till_prompts (business_id, created_by, branch_id, customer_id, lines, amount_cents, phone, idempotency_key)
       VALUES (${ctx.bid}, ${ctx.sub}, ${branchId}, ${body.customerId ?? null}, ${tx.json(lines as never)}, ${total}, ${toPhone254(body.phone)}, ${body.idempotencyKey}) RETURNING id, amount_cents`;
     await audit(tx, { businessId: ctx.bid, userId: ctx.sub, action: "till.prompt", entity: "till_prompt", entityId: prompt!.id, after: { total } });

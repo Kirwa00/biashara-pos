@@ -1,4 +1,4 @@
-import { can, computeLine, documentSchema, paymentInputSchema, returnSchema, unitPrice, type TaxCode } from "@kpos/shared";
+import { can, computeLine, documentSchema, paymentInputSchema, returnSchema, unitPrice, type Role, type TaxCode } from "@kpos/shared";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -42,7 +42,13 @@ export async function applyPayment(tx: Tx, doc: postgres.Row, amountCents: numbe
   await tx`UPDATE documents SET paid_cents = ${paid}, status = ${statusFor(doc.type, Number(doc.total_cents), paid)} WHERE id = ${doc.id}`;
 }
 
-type Fixed = { description: string; unit_price_cents: string; tax_code: string; net_cents: string; tax_cents: string; total_cents: string };
+type Fixed = { description: string; unit_price_cents: string; tax_code: string; net_cents: string; tax_cents: string; total_cents: string; discount_cents?: string };
+
+/** Discounts are a manager's or owner's call; the till hides them from others, and this refuses them too. */
+export function assertCanDiscount(role: Role, lines: { discountCents?: number }[]) {
+  if (lines.some((l) => (l.discountCents ?? 0) > 0) && !can(role, "sales.discount.override"))
+    throw new HTTPException(403, { message: "Only a manager or the owner can give a discount" });
+}
 
 /** Prices lines from the catalog for this customer. `fixed` carries saved lines so a converted invoice keeps the quoted prices. */
 export async function priceLines(tx: Tx, input: DocInput["lines"], cust?: postgres.Row, fixed?: Fixed[]) {
@@ -52,10 +58,12 @@ export async function priceLines(tx: Tx, input: DocInput["lines"], cust?: postgr
     const p = products.get(l.productId);
     if (!p) throw new HTTPException(400, { message: `Unknown product ${l.productId}` });
     const f = fixed?.[i];
-    if (f) return { ...l, p: { ...p, name: f.description, tax_code: f.tax_code } as typeof p, price: Number(f.unit_price_cents), t: { netCents: Number(f.net_cents), taxCents: Number(f.tax_cents), totalCents: Number(f.total_cents) } };
+    if (f) return { ...l, p: { ...p, name: f.description, tax_code: f.tax_code } as typeof p, price: Number(f.unit_price_cents), discount: Number(f.discount_cents ?? 0), t: { netCents: Number(f.net_cents), taxCents: Number(f.tax_cents), totalCents: Number(f.total_cents) } };
     const price = unitPrice({ retailPriceCents: Number(p.retail_price_cents), wholesalePriceCents: p.wholesale_price_cents == null ? null : Number(p.wholesale_price_cents), wholesaleMinQty: p.wholesale_min_qty == null ? null : Number(p.wholesale_min_qty) },
       l.quantity, cust?.price_tier ?? "RETAIL");
-    return { ...l, p, price, t: computeLine({ unitPriceCents: price, quantity: l.quantity, taxCode: p.tax_code as TaxCode, priceIncludesTax: p.price_includes_tax }) };
+    const discount = l.discountCents ?? 0;
+    if (discount > Math.round(price * l.quantity)) throw new HTTPException(422, { message: `The discount on ${p.name} is more than its price` });
+    return { ...l, p, price, discount, t: computeLine({ unitPriceCents: price, quantity: l.quantity, discountCents: discount, taxCode: p.tax_code as TaxCode, priceIncludesTax: p.price_includes_tax }) };
   });
 }
 
@@ -97,15 +105,15 @@ export async function createDocument(tx: Tx, ctx: Ctx, body: DocInput, sourceId?
       const r = await postMovement(tx, { businessId: ctx.bid, branchId, productId: l.productId, type: "SALE", quantity: -l.quantity, refType: "document", refId: doc!.id, userId: ctx.sub });
       cost = r.avgCostCents || cost;
     }
-    await tx`INSERT INTO document_lines (business_id, document_id, product_id, description, quantity, unit_price_cents, tax_code, net_cents, tax_cents, total_cents, unit_cost_cents, category_id)
-      VALUES (${ctx.bid}, ${doc!.id}, ${l.productId}, ${l.p.name}, ${l.quantity}, ${l.price}, ${l.p.tax_code}, ${l.t.netCents}, ${l.t.taxCents}, ${l.t.totalCents}, ${cost},
+    await tx`INSERT INTO document_lines (business_id, document_id, product_id, description, quantity, unit_price_cents, tax_code, net_cents, tax_cents, total_cents, unit_cost_cents, discount_cents, category_id)
+      VALUES (${ctx.bid}, ${doc!.id}, ${l.productId}, ${l.p.name}, ${l.quantity}, ${l.price}, ${l.p.tax_code}, ${l.t.netCents}, ${l.t.taxCents}, ${l.t.totalCents}, ${cost}, ${l.discount},
         (SELECT category_id FROM products WHERE id = ${l.productId}))`;
   }
   if (body.type !== "QUOTE") await recordFiscal(tx, ctx.bid, doc!.id);
   await assertCodesUnused(tx, body.payments);
   for (const p of body.payments)
     await tx`INSERT INTO payments (business_id, document_id, method, amount_cents, reference, created_by, shift_id) VALUES (${ctx.bid}, ${doc!.id}, ${p.method}, ${p.amountCents}, ${p.reference ?? null}, ${ctx.sub}, ${currentShiftId(tx, ctx.sub)})`;
-  await audit(tx, { businessId: ctx.bid, userId: ctx.sub, action: `document.create`, entity: body.type.toLowerCase(), entityId: doc!.id, after: { number, total, paid } });
+  await audit(tx, { businessId: ctx.bid, userId: ctx.sub, action: `document.create`, entity: body.type.toLowerCase(), entityId: doc!.id, after: { number, total, paid, discount: lines.reduce((s, l) => s + l.discount, 0) } });
   return doc!;
 }
 
@@ -136,6 +144,7 @@ export const documentRoutes = new Hono<AppEnv>()
     const { sub, bid, role } = c.get("auth");
     const input = c.req.valid("json");
     if (!can(role, canCreate(input.type))) throw new HTTPException(403, { message: "Not allowed" });
+    assertCanDiscount(role, input.lines);
     // A till retrying a sale it already posted gets the original back without re-checking codes (PayHero may be down).
     if (input.idempotencyKey) {
       const [dup] = await withTenant(c.get("sql"), bid, (tx) => tx`SELECT * FROM documents WHERE idempotency_key = ${input.idempotencyKey!}`);

@@ -2,7 +2,7 @@ import { formatKes } from "@kpos/shared";
 import { useParams } from "react-router";
 import { useLoad } from "./ui";
 
-type Line = { id: string; description: string; quantity: string; unit_price_cents: string; total_cents: string; tax_code: string };
+type Line = { id: string; description: string; quantity: string; unit_price_cents: string; total_cents: string; tax_code: string; discount_cents?: string };
 type Doc = { type: string; number: number; issue_date: string; customer_name: string | null; customer_kra_pin: string | null; net_cents: string; tax_cents: string;
   total_cents: string; paid_cents: string; lines: Line[]; payments: { id: string; method: string; amount_cents: string; reference: string | null; status: string }[] };
 const TITLE: Record<string, [string, string]> = { SALE: ["Receipt", "RCT"], INVOICE: ["Tax invoice", "INV"], QUOTE: ["Quotation", "QT"], CREDIT_NOTE: ["Credit note", "CN"] };
@@ -26,7 +26,7 @@ export function ReceiptPage() {
       </div>
       <hr className="my-2 border-dashed" />
       {d.lines.map((l) => (
-        <div key={l.id}><p>{l.description}</p><p className="flex justify-between"><span>{Number(l.quantity)} × {kes(l.unit_price_cents)} [{l.tax_code}]</span><span>{kes(l.total_cents)}</span></p></div>
+        <div key={l.id}><p>{l.description}</p><p className="flex justify-between"><span>{Number(l.quantity)} × {kes(l.unit_price_cents)} [{l.tax_code}]</span><span>{kes(l.total_cents)}</span></p>{Number(l.discount_cents ?? 0) > 0 && <p className="flex justify-between"><span>  Discount</span><span>-{kes(l.discount_cents!)}</span></p>}</div>
       ))}
       <hr className="my-2 border-dashed" />
       <p className="flex justify-between"><span>Net</span><span>{kes(d.net_cents)}</span></p>
