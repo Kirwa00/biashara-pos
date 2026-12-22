@@ -33,6 +33,7 @@ const ShiftsPage = page(() => import("./pages/ShiftsPage"), "ShiftsPage");
 const ReturnsPage = page(() => import("./pages/ReturnsPage"), "ReturnsPage");
 const EtimsPage = page(() => import("./pages/EtimsPage"), "EtimsPage");
 const ZReportPage = page(() => import("./pages/ZReportPage"), "ZReportPage");
+const SetupPage = page(() => import("./pages/SetupPage"), "SetupPage");
 
 // Signed-out visitors to "/" see the marketing page; other app routes send them to sign in.
 const Protected = ({ children }: { children: React.ReactNode }) => {
@@ -82,6 +83,7 @@ createRoot(document.getElementById("root")!).render(
         >
           <Route index element={<Dashboard />} />
           <Route path="till" element={<TillPage />} />
+          <Route path="setup" element={<SetupPage />} />
           <Route path="shifts" element={<ShiftsPage />} />
           <Route path="sales" element={<InvoicesPage />} />
           <Route path="returns" element={<ReturnsPage />} />
