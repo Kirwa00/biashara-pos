@@ -20,7 +20,11 @@ type CartLine = {
 /** KES typed by the cashier as cents; 0 for empty or invalid input. */
 const kesToCents = (v: string) => { try { return v.trim() ? Math.max(toCents(v.trim()), 0) : 0; } catch { return 0; } };
 
-type TenderMode = "CASH" | "MPESA_STK" | "MPESA_CODE" | "CARD" | "CREDIT";
+type TenderMode = "CASH" | "MPESA_STK" | "MPESA_CODE" | "CARD" | "CREDIT" | "SPLIT";
+type SplitRow = { method: "CASH" | "MPESA" | "CARD"; amount: string; reference: string };
+const NEW_SPLIT: SplitRow[] = [{ method: "CASH", amount: "", reference: "" }, { method: "MPESA", amount: "", reference: "" }];
+/** Shillings typed by the cashier, as cents; NaN when it is not a valid amount. */
+const typedCents = (v: string) => { try { return v.trim() ? toCents(v.trim()) : 0; } catch { return NaN; } };
 
 // Typing may pass through empty or partial values; the line only changes on a valid positive number, and blur falls back to the real quantity.
 function QtyInput({ value, onSet }: { value: number; onSet: (q: number) => void }) {
@@ -52,6 +56,7 @@ export function TillPage() {
   // Tenders
   const [tenderMode, setTenderMode] = useState<TenderMode>("CASH");
   const [cashTendered, setCashTendered] = useState<string>("");
+  const [splits, setSplits] = useState<SplitRow[]>(NEW_SPLIT);
   const [mpesaCode, setMpesaCode] = useState<string>("");
   const [mpesaPhone, setMpesaPhone] = useState<string>("");
   const [cardRef, setCardRef] = useState<string>("");
@@ -272,6 +277,10 @@ export function TillPage() {
 
   // Cash change calculation
   const cashGivenCents = cashTendered ? toCents(cashTendered) : 0;
+  // Split: every row is its own payment; together they must equal the total exactly (the API takes up to 5).
+  const splitPaidCents = splits.reduce((t, r) => t + typedCents(r.amount), 0);
+  const splitLeftCents = cartTotalCents - splitPaidCents;
+  const setSplit = (i: number, patch: Partial<SplitRow>) => setSplits((rows) => rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const changeDueCents = tenderMode === "CASH" && cashGivenCents > cartTotalCents
     ? cashGivenCents - cartTotalCents
     : 0;
@@ -314,6 +323,12 @@ export function TillPage() {
       } else if (tenderMode === "CREDIT") {
         if (!selectedCustomer) throw new Error("Please select a registered customer for credit sales");
         payments = []; // Unpaid invoice / credit sale
+      } else if (tenderMode === "SPLIT") {
+        const rows = splits.filter((r) => r.amount.trim());
+        if (rows.some((r) => !(typedCents(r.amount) > 0))) throw new Error("Each split amount must be a positive number of shillings");
+        if (rows.some((r) => r.method === "MPESA" && !r.reference.trim())) throw new Error("Enter the M-Pesa code for each M-Pesa part");
+        if (Number.isNaN(splitLeftCents) || splitLeftCents !== 0) throw new Error(`The parts must add up to ${formatKes(cartTotalCents)} (${splitLeftCents > 0 ? `${formatKes(splitLeftCents)} still to pay` : `${formatKes(-splitLeftCents)} too much`})`);
+        payments = rows.map((r) => ({ method: r.method, amountCents: typedCents(r.amount), reference: r.method === "MPESA" ? r.reference.trim().toUpperCase() : r.reference.trim() || undefined }));
       }
 
       const body = {
@@ -330,7 +345,9 @@ export function TillPage() {
         doc = await api<typeof doc>("/documents", { method: "POST", body: JSON.stringify(body) });
       } catch (err) {
         // Cash and card sales can be taken offline; M-Pesa and credit need the server to verify.
-        if (!isOffline(err) || (tenderMode !== "CASH" && tenderMode !== "CARD")) throw err;
+        // Cash and card parts can be checked later; an M-Pesa code must be verified online.
+        const offlineOk = tenderMode === "CASH" || tenderMode === "CARD" || (tenderMode === "SPLIT" && payments.every((p) => p.method !== "MPESA"));
+        if (!isOffline(err) || !offlineOk) throw err;
         queueSale({ ...body, expectedTotalCents: cartTotalCents });
         setOutbox(readOutbox());
         setLastSale(null);
@@ -359,6 +376,7 @@ export function TillPage() {
       setCashTendered("");
       setMpesaCode("");
       setCardRef("");
+      setSplits(NEW_SPLIT);
       shift.reload();
       stock.reload();
     } catch (err) {
@@ -693,7 +711,7 @@ export function TillPage() {
           </div>
 
           {/* Tender Mode Selector */}
-          <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-line bg-card p-1 text-xs font-semibold sm:grid-cols-5">
+          <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-line bg-card p-1 text-xs font-semibold sm:grid-cols-6">
             <button
               onClick={() => setTenderMode("CASH")}
               className={`rounded py-1.5 transition ${tenderMode === "CASH" ? "bg-navy text-white shadow-xs" : "text-muted hover:text-ink"}`}
@@ -723,6 +741,12 @@ export function TillPage() {
               className={`rounded py-1.5 transition ${tenderMode === "CREDIT" ? "bg-navy text-white shadow-xs" : "text-muted hover:text-ink"}`}
             >
               Credit
+            </button>
+            <button
+              onClick={() => setTenderMode("SPLIT")}
+              className={`rounded py-1.5 transition ${tenderMode === "SPLIT" ? "bg-navy text-white shadow-xs" : "text-muted hover:text-ink"}`}
+            >
+              Split
             </button>
           </div>
 
@@ -809,6 +833,42 @@ export function TillPage() {
             </div>
           )}
 
+          {tenderMode === "SPLIT" && (
+            <div className="space-y-2">
+              {splits.map((r, i) => (
+                <div key={i} className="space-y-1.5 rounded-lg border border-line p-2">
+                  <div className="flex gap-1.5">
+                    <select value={r.method} onChange={(e) => setSplit(i, { method: e.target.value as SplitRow["method"] })} className="input h-9 w-28 shrink-0 text-sm" aria-label={`Part ${i + 1} method`}>
+                      <option value="CASH">Cash</option>
+                      <option value="MPESA">M-Pesa</option>
+                      <option value="CARD">Card</option>
+                    </select>
+                    <input value={r.amount} onChange={(e) => setSplit(i, { amount: e.target.value })} inputMode="decimal" placeholder="KES" aria-label={`Part ${i + 1} amount`} className="input h-9 min-w-0 flex-1 text-right text-sm" />
+                    {splitLeftCents > 0 && !r.amount.trim() && (
+                      <button type="button" onClick={() => setSplit(i, { amount: String(splitLeftCents / 100) })} className="shrink-0 text-xs font-semibold text-primary hover:underline">Rest</button>
+                    )}
+                    {splits.length > 2 && (
+                      <button type="button" onClick={() => setSplits((rows) => rows.filter((_, j) => j !== i))} aria-label={`Remove part ${i + 1}`} className="shrink-0 px-1 text-xs text-critical">✕</button>
+                    )}
+                  </div>
+                  {r.method !== "CASH" && (
+                    <input value={r.reference} onChange={(e) => setSplit(i, { reference: r.method === "MPESA" ? e.target.value.toUpperCase() : e.target.value })}
+                      placeholder={r.method === "MPESA" ? "M-Pesa code, e.g. TBD829X10Q" : "Card slip / reference (optional)"} className="input h-9 font-mono text-sm uppercase" />
+                  )}
+                </div>
+              ))}
+              <div className="flex items-center justify-between text-xs">
+                {splits.length < 5 ? (
+                  <button type="button" onClick={() => setSplits((rows) => [...rows, { method: "CASH", amount: "", reference: "" }])} className="font-semibold text-primary hover:underline">+ Add a part</button>
+                ) : <span />}
+                <span className={`num font-bold ${Number.isNaN(splitLeftCents) ? "text-critical" : splitLeftCents === 0 ? "text-primary" : "text-ink"}`}>
+                  {Number.isNaN(splitLeftCents) ? "Check the amounts" : splitLeftCents === 0 ? "Fully covered" : splitLeftCents > 0 ? `${formatKes(splitLeftCents)} left` : `${formatKes(-splitLeftCents)} too much`}
+                </span>
+              </div>
+              <p className="text-[11px] text-muted">Each M-Pesa code is checked with PayHero on charge. Take card parts on the card machine first.</p>
+            </div>
+          )}
+
           {/* Beside the button: on a phone anything higher up is off-screen when Charge is tapped. */}
           <div role="status" aria-live="polite"><Note msg={msg} /></div>
           {stock.data?.enforced && cart.some((l) => shortOf(l) !== null) && (
@@ -820,7 +880,7 @@ export function TillPage() {
           {/* Complete Charge Button */}
           <button
             onClick={handleCheckout}
-            disabled={!cart.length || isCharging || (tenderMode === "CREDIT" && !selectedCustomer)}
+            disabled={!cart.length || isCharging || (tenderMode === "CREDIT" && !selectedCustomer) || (tenderMode === "SPLIT" && splitLeftCents !== 0)}
             className="btn-primary w-full py-3.5 text-base font-bold shadow-md"
           >
             {isCharging ? (tenderMode === "MPESA_STK" ? "Waiting for M-Pesa…" : "Processing Sale…") : `Charge ${formatKes(cartTotalCents)}`}
