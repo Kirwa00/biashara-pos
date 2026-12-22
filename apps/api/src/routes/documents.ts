@@ -125,7 +125,9 @@ export const documentRoutes = new Hono<AppEnv>()
     const [doc] = await tx`SELECT d.*, cu.name AS customer_name, cu.kra_pin AS customer_kra_pin, cu.phone AS customer_phone, src.type AS source_type, src.number AS source_number
       FROM documents d LEFT JOIN customers cu ON cu.id = d.customer_id LEFT JOIN documents src ON src.id = d.source_id WHERE d.id = ${c.req.param("id")}`;
     if (!doc) throw new HTTPException(404, { message: "Document not found" });
-    const lines = await tx`SELECT * FROM document_lines WHERE document_id = ${doc.id} ORDER BY id`;
+    // `returned` lets the returns screen offer only what is still returnable.
+    const lines = await tx`SELECT l.*, (SELECT coalesce(sum(r.quantity), 0) FROM document_lines r WHERE r.source_line_id = l.id) AS returned
+      FROM document_lines l WHERE l.document_id = ${doc.id} ORDER BY l.id`;
     // Cost prices reveal margins: only roles that see the reports get them.
     const seesCost = can(c.get("auth").role, "reports.view");
     return { ...doc, lines: seesCost ? lines : lines.map(({ unit_cost_cents: _cost, ...l }) => l), payments: await tx`SELECT * FROM payments WHERE document_id = ${doc.id} ORDER BY created_at` };
@@ -188,16 +190,17 @@ export const documentRoutes = new Hono<AppEnv>()
         VALUES (${bid}, ${src.branch_id}, 'CREDIT_NOTE', ${number}, ${src.customer_id}, 'REFUNDED', ${picked.reduce((s, p) => s + p.net, 0)},
           ${picked.reduce((s, p) => s + p.tax, 0)}, ${total}, ${total}, ${src.id}, ${sub}) RETURNING *`;
       for (const p of picked) {
-        if (p.l.track_stock)
+        if (p.l.track_stock && b.restock)
           await postMovement(tx, { businessId: bid, branchId: src.branch_id, productId: p.l.product_id, type: "RETURN", quantity: p.quantity, unitCostCents: Number(p.l.unit_cost_cents), reason: b.reason, refType: "document", refId: cn!.id, userId: sub });
+        // Goods not restocked are a loss: the credit note carries no cost, so the original sale's cost stays in the books.
         await tx`INSERT INTO document_lines (business_id, document_id, product_id, description, quantity, unit_price_cents, tax_code, net_cents, tax_cents, total_cents, unit_cost_cents, source_line_id, category_id)
-          VALUES (${bid}, ${cn!.id}, ${p.l.product_id}, ${p.l.description}, ${p.quantity}, ${p.l.unit_price_cents}, ${p.l.tax_code}, ${p.net}, ${p.tax}, ${p.total}, ${p.l.unit_cost_cents}, ${p.l.id},
+          VALUES (${bid}, ${cn!.id}, ${p.l.product_id}, ${p.l.description}, ${p.quantity}, ${p.l.unit_price_cents}, ${p.l.tax_code}, ${p.net}, ${p.tax}, ${p.total}, ${b.restock ? p.l.unit_cost_cents : 0}, ${p.l.id},
             (SELECT category_id FROM document_lines WHERE id = ${p.l.id}))`;
       }
       await recordFiscal(tx, bid, cn!.id);
       await tx`INSERT INTO payments (business_id, document_id, method, amount_cents, reference, created_by, shift_id, direction)
         VALUES (${bid}, ${cn!.id}, ${b.method}, ${total}, ${b.reference ?? null}, ${sub}, ${currentShiftId(tx, sub)}, -1)`;
-      await audit(tx, { businessId: bid, userId: sub, action: "document.return", entity: "credit_note", entityId: cn!.id, after: { source: src.id, total, reason: b.reason } });
+      await audit(tx, { businessId: bid, userId: sub, action: "document.return", entity: "credit_note", entityId: cn!.id, after: { source: src.id, total, reason: b.reason, method: b.method, restock: b.restock } });
       return cn;
     }), 201);
   })

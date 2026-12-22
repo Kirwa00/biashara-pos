@@ -157,7 +157,9 @@ export const returnSchema = z.object({
   method: z.enum(PAYMENT_METHODS).default("CASH"),
   reference: z.string().trim().min(3).max(40).optional(),
   reason: z.string().trim().min(3).max(200),
-});
+  /** False for damaged or expired goods: they don't go back into sellable stock. */
+  restock: z.boolean().default(true),
+}).refine((r) => r.method === "CASH" || !!r.reference, { message: "Enter the refund's transaction code", path: ["reference"] });
 
 /** A real calendar date in YYYY-MM-DD (rejects e.g. 2026-02-30). */
 export const isIsoDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
