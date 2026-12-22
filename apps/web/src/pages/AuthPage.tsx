@@ -22,7 +22,8 @@ export function AuthPage({ mode }: { mode: "login" | "register" | "till" }) {
       const body = Object.fromEntries(new FormData(e.currentTarget));
       session.set(await api(`/auth/${mode}`, { method: "POST", body: JSON.stringify(body) }));
       if (isTill) { try { localStorage.setItem(SHOP_CODE_KEY, String(body.shopCode).trim()); } catch { /* the code is just retyped next time */ } }
-      nav("/");
+      // A new owner has nothing to sell yet, so walk them through products, stock and the till.
+      nav(mode === "register" ? "/setup" : "/");
     } catch (err) {
       setError((err as Error).message);
     } finally {

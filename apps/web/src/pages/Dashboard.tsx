@@ -1,5 +1,7 @@
 import { formatKes } from "@kpos/shared";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
+import { api } from "../api";
 import { Card, useLoad } from "./ui";
 
 type Summary = { sales: { count: number; total_cents: string }; returns: { total_cents: string }; gross_profit_cents: string; expenses_cents: string; net_profit_cents: string;
@@ -16,6 +18,52 @@ const figures = (s: Summary | null) => s && {
 type Alerts = { low_stock: { id: string; sku: string; name: string; on_hand: string; reorder_level: string }[];
   overdue: { id: string; number: number; due_date: string; balance_cents: string; customer_name: string | null; customer_phone: string | null }[];
   pending_adjustments: number; open_shifts: number };
+
+const DISMISS_KEY = "kpos.setupChecklist.dismissed";
+const readDismissed = () => { try { return localStorage.getItem(DISMISS_KEY) === "1"; } catch { return false; } };
+/** A failed call just means "not done": the checklist is a nudge and must never show errors. */
+const check = (path: string, done: (d: any) => boolean) => api<unknown>(path).then(done, () => false);
+
+const ITEMS = [
+  { label: "Add products", to: "/products", done: () => check("/products?limit=1", (d) => Array.isArray(d) && d.length > 0) },
+  { label: "Add stock", to: "/inventory", done: () => check("/stock", (d) => Array.isArray(d) && d.some((r) => Number(r.on_hand) > 0)) },
+  { label: "Add a till login or staff", to: "/team", done: () => check("/users", (d) => Array.isArray(d) && d.length > 1) },
+  { label: "Connect M-Pesa", to: "/settings/payments", done: () => check("/settings/payments", (d) => d?.configured === true) },
+  { label: "Set up eTIMS", to: "/etims", done: () => check("/settings/etims", (d) => d?.configured === true) },
+];
+
+function SetupChecklist() {
+  const [dismissed, setDismissed] = useState(readDismissed);
+  const [done, setDone] = useState<boolean[] | null>(null);
+  useEffect(() => {
+    if (dismissed) return;
+    let live = true;
+    // Only the owner can call these endpoints, so other roles make no requests and see nothing.
+    api<{ user?: { role?: string } }>("/me").then((me) => me.user?.role === "OWNER" ? Promise.all(ITEMS.map((i) => i.done())) : null, () => null).then((r) => { if (live) setDone(r); });
+    return () => { live = false; };
+  }, [dismissed]);
+  if (dismissed || !done || done.every(Boolean)) return null;
+  const dismiss = () => { try { localStorage.setItem(DISMISS_KEY, "1"); } catch { /* it will show again next visit */ } setDismissed(true); };
+  return (
+    <Card title="Get set up">
+      <ul className="space-y-2">
+        {ITEMS.map((i, n) => (
+          <li key={i.to}>
+            <Link to={i.to} className="flex items-center gap-3 text-sm hover:underline">
+              <span aria-hidden className={`flex h-5 w-5 items-center justify-center rounded-full border text-xs ${done[n] ? "border-primary bg-primary text-white" : "border-line"}`}>{done[n] ? "✓" : ""}</span>
+              <span className={done[n] ? "text-muted line-through" : ""}>{i.label}</span>
+              <span className="sr-only">{done[n] ? "(done)" : "(not done)"}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-4 flex gap-4 text-sm">
+        <Link to="/setup" className="text-primary">Run setup again</Link>
+        <button className="text-muted underline" onClick={dismiss}>Dismiss</button>
+      </div>
+    </Card>
+  );
+}
 
 export function Dashboard() {
   const s = useLoad<Summary | null>("/reports/summary", null).data;
@@ -43,6 +91,7 @@ export function Dashboard() {
   return (
     <div className="space-y-6">
       <h1 className="font-display text-2xl font-bold">Overview</h1>
+      <SetupChecklist />
       {a.msg && <p className="text-sm text-muted">{a.msg}</p>}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {tiles.map((q) => (
